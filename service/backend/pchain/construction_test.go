@@ -1368,6 +1368,16 @@ func TestSetAutoRenewedValidatorConfigTxConstruction(t *testing.T) { //nolint:go
 		})
 		require.Nil(t, terr)
 		require.Len(t, parseResp.AccountIdentifierSigners, 2)
+
+		// The parsed operations must expose the config fields on the output
+		// operation, mirroring the /block parse, so /construction/parse
+		// consumers can read the config (e.g. the period-0 opt-out).
+		require.Len(t, parseResp.Operations, 2)
+		outOp := parseResp.Operations[1]
+		require.Equal(t, pmapper.OpSetAutoRenewedValidatorConfig, outOp.Type)
+		require.Equal(t, stakingTxIDStr, outOp.Metadata[pmapper.MetadataStakingTxID])
+		require.EqualValues(t, period, outOp.Metadata[pmapper.MetadataPeriod])
+		require.EqualValues(t, autoCompoundShares, outOp.Metadata[pmapper.MetadataAutoCompoundRewardShares])
 	})
 }
 

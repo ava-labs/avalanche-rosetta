@@ -495,7 +495,32 @@ func (t *TxParser) parseAddAutoRenewedValidatorTx(txID ids.ID, tx *platform.AddA
 }
 
 func (t *TxParser) parseSetAutoRenewedValidatorConfigTx(txID ids.ID, tx *platform.SetAutoRenewedValidatorConfigTx) (*txOps, error) {
-	return t.baseTxToCombinedOperations(txID, &tx.BaseTx, OpSetAutoRenewedValidatorConfig)
+	ops, err := t.baseTxToCombinedOperations(txID, &tx.BaseTx, OpSetAutoRenewedValidatorConfig)
+	if err != nil {
+		return nil, err
+	}
+
+	addAutoRenewedValidatorConfigMetadataToOuts(ops, tx)
+
+	return ops, nil
+}
+
+// addAutoRenewedValidatorConfigMetadataToOuts adds ACP-236 config metadata to the
+// output operations of a SetAutoRenewedValidatorConfigTx, so indexed history can
+// attribute each renewal boundary outcome to its registration:
+//
+//	period 0 in the last SET before a boundary → unlock at cycle end
+//	(graceful exit); period > 0 → renew with the new period
+func addAutoRenewedValidatorConfigMetadataToOuts(ops *txOps, tx *platform.SetAutoRenewedValidatorConfigTx) {
+	if tx == nil {
+		return
+	}
+
+	for _, out := range ops.Outs {
+		out.Metadata[MetadataStakingTxID] = tx.TxID.String()
+		out.Metadata[MetadataPeriod] = tx.Period
+		out.Metadata[MetadataAutoCompoundRewardShares] = tx.AutoCompoundRewardShares
+	}
 }
 
 func (t *TxParser) parseRewardAutoRenewedValidatorTx(tx *platform.RewardAutoRenewedValidatorTx) (*txOps, error) {
