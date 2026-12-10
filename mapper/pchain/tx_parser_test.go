@@ -1,7 +1,10 @@
 package pchain
 
 import (
+	"encoding/hex"
 	"math/big"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/ava-labs/avalanchego/ids"
@@ -595,6 +598,17 @@ func TestMapSetAutoRenewedValidatorConfigTx(t *testing.T) {
 	require.Equal(1, cntInputMeta)
 	require.Equal(1, cntOutputMeta)
 	require.Zero(cntMetaType)
+
+	// Output operations carry the config fields from the tx itself.
+	for _, op := range rosettaTransaction.Operations {
+		meta := &OperationMetadata{}
+		require.NoError(mapper.UnmarshalJSONMap(op.Metadata, meta))
+		if meta.Type == OpTypeOutput {
+			require.Equal(utx.TxID.String(), op.Metadata[MetadataStakingTxID])
+			require.Equal(utx.Period, op.Metadata[MetadataPeriod])
+			require.Equal(utx.AutoCompoundRewardShares, op.Metadata[MetadataAutoCompoundRewardShares])
+		}
+	}
 }
 
 func TestMapRewardAutoRenewedValidatorTx(t *testing.T) {
@@ -765,4 +779,84 @@ func verifyRosettaTransaction(operations []*types.Operation, txType string, meta
 	}
 
 	return cntTxType, cntOpInputMeta, cntOpOutputMeta, cntMetaType
+}
+
+// TestMapSetAutoRenewedValidatorConfigTxMainnet parses the real mainnet SET tx
+// 2YSRyeWdtnmC3zxRKgY1yWz3yRbWmxmHzzxzbhhCnsXTpicrPm (block 26005148, the
+// period-0 graceful-exit signal for registration
+// 9iS9oRK1FWnNF9imToUan9btBk5YmhfoxZR8JrueS4EbdhiDy). Raw bytes were fetched
+// from the public P-chain endpoint (platform.getTx) and stored under testdata
+// minus the 4-byte checksum the endpoint appends (verified: re-marshaling the
+// stored bytes reproduces them byte-for-byte). The fixture is the actual
+// on-chain transaction, not a synthesized one.
+func TestMapSetAutoRenewedValidatorConfigTxMainnet(t *testing.T) {
+	require := require.New(t)
+
+	txHex, err := os.ReadFile("testdata/set_auto_renewed_validator_config_mainnet.hex")
+	require.NoError(err)
+	rawTx, err := hex.DecodeString(strings.TrimSpace(string(txHex)))
+	require.NoError(err)
+
+	signedTx := &platform.Tx{}
+	codecVersion, err := platform.Codec.Unmarshal(rawTx, signedTx)
+	require.NoError(err)
+	require.Equal(uint16(0), codecVersion) // codec version 0 = latest
+
+	utx, ok := signedTx.Unsigned.(*platform.SetAutoRenewedValidatorConfigTx)
+	require.True(ok, "real mainnet tx must decode as SetAutoRenewedValidatorConfigTx")
+
+	mainnetAvaxAssetID, err := ids.FromString("FvwEAhmxKfeiG8SnEvq42hc6whRyY3EFYAvebMqDNDGCgxN5Z")
+	require.NoError(err)
+
+	// Fee-input owner for this tx, from the on-chain UTXO (single-sig).
+	owner := "avax1gjtguw00nf82ex9xtclmqjc8nn4f730d6z2enl"
+	ownerAccount := &types.AccountIdentifier{Address: owner}
+	inputAccounts := map[string]*types.AccountIdentifier{}
+	for _, in := range utx.Ins {
+		inputAccounts[in.UTXOID.String()] = ownerAccount
+	}
+
+	ctrl := gomock.NewController(t)
+	pchainClient := client.NewMockPChainClient(ctrl)
+	parser, err := NewTxParser(
+		TxParserConfig{
+			IsConstruction: true,
+			Hrp:            avaconstants.MainnetHRP,
+			ChainIDs:       chainIDs,
+			AvaxAssetID:    mainnetAvaxAssetID,
+			PChainClient:   pchainClient,
+		},
+		inputAccounts,
+		nil,
+	)
+	require.NoError(err)
+
+	rosettaTransaction, err := parser.Parse(signedTx)
+	require.NoError(err)
+
+	require.Len(rosettaTransaction.Operations, 2)
+
+	// The output op's account carries the P-chain alias prefix (the Data API
+	// and explorers show the same address unprefixed); the input op's account
+	// is the one supplied for its UTXO, unprefixed.
+	ownerPrefixed := "P-" + owner
+
+	// Fee input: −23688 nAVAX from the owner.
+	opIn := rosettaTransaction.Operations[0]
+	require.Equal(OpSetAutoRenewedValidatorConfig, opIn.Type)
+	require.Equal(owner, opIn.Account.Address)
+	require.Equal("-23688", opIn.Amount.Value)
+
+	// Fee-output (change) op: +9632 nAVAX, carrying the config metadata that
+	// the pre-patch parse dropped. Values are the real on-chain ones.
+	opOut := rosettaTransaction.Operations[1]
+	require.Equal(OpSetAutoRenewedValidatorConfig, opOut.Type)
+	require.Equal(ownerPrefixed, opOut.Account.Address)
+	require.Equal("9632", opOut.Amount.Value)
+	require.Equal("9iS9oRK1FWnNF9imToUan9btBk5YmhfoxZR8JrueS4EbdhiDy", opOut.Metadata[MetadataStakingTxID])
+	require.Equal(utx.Period, opOut.Metadata[MetadataPeriod])
+	require.Equal(utx.AutoCompoundRewardShares, opOut.Metadata[MetadataAutoCompoundRewardShares])
+	// The real tx signals graceful exit: period 0, compounding off.
+	require.Equal(uint64(0), opOut.Metadata[MetadataPeriod])
+	require.Equal(uint32(0), opOut.Metadata[MetadataAutoCompoundRewardShares])
 }
